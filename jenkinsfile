@@ -6,105 +6,90 @@ pipeline {
     }
 
     environment {
-        DOCKERHUB_USERNAME      = 'DOCKERHUB_USERNAME'
-        DOCKERHUB_REPOSITORY    = 'DOCKERHUB_REPOSITORY'
+        DOCKERHUB_USERNAME = 'musthaffaa'
+        DOCKERHUB_REPOSITORY = 'company-website'
         DOCKERHUB_CREDENTIAL_ID = 'dockerhub-credentials'
-        GITHUB_REPOSITORY_URL   = 'GITHUB_REPOSITORY_URL'
-        IMAGE_NAME              = "${DOCKERHUB_USERNAME}/${DOCKERHUB_REPOSITORY}"
-        CONTAINER_NAME          = 'company-website'
+        GITHUB_REPOSITORY_URL = 'https://github.com/Musthaffaa/jenkins-cicd-company-website.git'
+        IMAGE_NAME = 'musthaffaa/company-website'
+        CONTAINER_NAME = 'company-website'
     }
 
     stages {
 
-        // BUILD SERVER TASKS
-        stage('Build Server Tasks') {
-            agent { label 'build-server' }
+        stage('Build Docker Image') {
+            agent {
+                label 'build-server'
+            }
+            steps {
+                echo 'Checking out source code...'
 
-            stages {
-                stage('Checkout') {
-                    steps {
-                        git branch: 'main', url: "${GITHUB_REPOSITORY_URL}"
-                    }
-                }
+                git branch: 'main',
+                    url: "${GITHUB_REPOSITORY_URL}"
 
-                stage('Docker Image Build') {
-                    steps {
-                        sh 'docker build -t $IMAGE_NAME:$BUILD_NUMBER -t $IMAGE_NAME:latest .'
-                    }
-                }
+                echo 'Building Docker image...'
 
-                stage('Docker Hub Login') {
-                    steps {
-                        withCredentials([usernamePassword(
-                            credentialsId: env.DOCKERHUB_CREDENTIAL_ID,
-                            usernameVariable: 'DH_USER',
-                            passwordVariable: 'DH_PASS'
-                        )]) {
-                            sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
-                        }
-                    }
-                }
+                sh '''
+                    docker build -t ${IMAGE_NAME}:${BUILD_NUMBER} .
+                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} ${IMAGE_NAME}:latest
+                '''
+            }
+        }
 
-                stage('Docker Image Push') {
-                    steps {
-                        sh 'docker push $IMAGE_NAME:$BUILD_NUMBER'
-                        sh 'docker push $IMAGE_NAME:latest'
-                    }
-                    post {
-                        always {
-                            sh 'docker logout'
-                        }
-                    }
+        stage('Push to Docker Hub') {
+            agent {
+                label 'build-server'
+            }
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: "${DOCKERHUB_CREDENTIAL_ID}",
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_TOKEN" | docker login \
+                        -u "$DOCKER_USER" --password-stdin
+
+                        docker push ${IMAGE_NAME}:${BUILD_NUMBER}
+                        docker push ${IMAGE_NAME}:latest
+
+                        docker logout
+                    '''
                 }
             }
         }
 
-        // DEPLOYMENT SERVER TASKS
-        stage('Deployment Server Tasks') {
-            agent { label 'deploy-server' }
+        stage('Deploy Website') {
+            agent {
+                label 'deploy-server'
+            }
+            steps {
+                sh '''
+                    docker pull ${IMAGE_NAME}:latest
 
-            stages {
-                stage('Check Deployment Server') {
-                    steps {
-                        sh 'hostname && docker --version'
-                    }
-                }
+                    docker rm -f ${CONTAINER_NAME} || true
 
-                stage('Pull Latest Image') {
-                    steps {
-                        sh 'docker pull $IMAGE_NAME:latest'
-                    }
-                }
-
-                stage('Stop Old Container') {
-                    steps {
-                        sh 'docker stop $CONTAINER_NAME || true'
-                        sh 'docker rm $CONTAINER_NAME || true'
-                    }
-                }
-
-                stage('Run New Container') {
-                    steps {
-                        sh 'docker run -d --name $CONTAINER_NAME --restart unless-stopped -p 9090:80 $IMAGE_NAME:latest'
-                    }
-                }
-
-                stage('Verify Deployment') {
-                    steps {
-                        sh 'sleep 3 && docker ps --filter name=$CONTAINER_NAME'
-                        sh 'curl -fsS -o /dev/null http://localhost:9090 && echo Website is running'
-                    }
-                }
+                    docker run -d \
+                        --name ${CONTAINER_NAME} \
+                        --restart unless-stopped \
+                        -p 9090:80 \
+                        ${IMAGE_NAME}:latest
+                '''
             }
         }
-    }
 
-    post {
-        success {
-            echo 'Done. Open http://DEPLOYMENT-PUBLIC-IP:9090 in your browser.'
-        }
-        failure {
-            echo 'Failed. Read the Console Output to find the stage that failed.'
+        stage('Verify Deployment') {
+            agent {
+                label 'deploy-server'
+            }
+            steps {
+                sh '''
+                    docker ps
+                    curl -fsS -o /dev/null http://localhost:9090
+                    echo "Website deployment successful!"
+                '''
+            }
         }
     }
 }
